@@ -1,0 +1,502 @@
+/*
+ * cute_dispatch::SinglePrefillWithKVCacheDispatched v10.
+ *
+ * v10 rebuilds v7 around a FlashAttention-2-style warp geometry so the
+ * online softmax lives entirely in registers:
+ *
+ *   - The tiled mma is 4 warps stacked along M (Shape<_4,_1,_1>) instead of
+ *     v7's 2x2. Every softmax row is then owned by exactly one warp, and the
+ *     four lanes of a quad hold all columns of that row, so row max / row sum
+ *     reduce with two __shfl_xor_sync steps -- no shared-memory sS/sP tiles,
+ *     no cross-warp reductions, and no __syncthreads() in the softmax.
+ *
+ *   - The QK accumulator fragment is converted in-register into the A-operand
+ *     fragment of the PV mma (the m16n8k16 C layout regrouped 2 columns at a
+ *     time is exactly the m16k16 A layout), the same trick FlashAttention-2
+ *     and FlashInfer use. P is never materialized in shared memory.
+ *
+ *   - The PV mma accumulates directly into the running O fragment after the
+ *     in-register rescale, removing v7's separate delta accumulator.
+ *
+ *   - kBlockM grows 32 -> 64 (4 warps x 16 rows). Each loaded K/V tile now
+ *     serves twice as many query rows, halving K/V gmem traffic -- the
+ *     L1/L2-traffic gap NCU flagged against FlashInfer.
+ *
+ *   - Causal masking is only evaluated for K tiles that intersect the
+ *     diagonal or the tail; fully-unmasked interior tiles skip the
+ *     coordinate arithmetic entirely.
+ *
+ * K/V still stream through the v7 cp.async double-buffer pipeline; Q is now
+ * cp.async'd as part of the first commit group as well. Shared memory drops
+ * from ~37 KB to 32 KB (sQ 16K + 2x4K K + 2x4K V).
+ *
+ * Supported subset is unchanged: FP16, HEAD_DIM in {64, 128, 256},
+ * PosEncodingMode::kNone, MaskMode::kCausal/kNone.
+ */
+
+#ifndef CUTE_SINGLE_PREFILL_V10_CUH_
+#define CUTE_SINGLE_PREFILL_V10_CUH_
+
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
+
+#include <cute/tensor.hpp>
+
+#include <flashinfer/attention/default_prefill_params.cuh>
+#include <flashinfer/attention/mask.cuh>
+#include <flashinfer/pos_enc.cuh>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <type_traits>
+
+namespace cute_dispatch {
+
+using namespace cute;
+
+#ifndef CUTE_DISPATCH_LOG2E
+#define CUTE_DISPATCH_LOG2E
+constexpr float kLog2EV10 = 1.4426950408889634f;
+#endif
+// Finite stand-in for -inf so masked scores never produce inf - inf = NaN.
+constexpr float kMaskValueV10 = -1e30f;
+
+template <int kHeadDim>
+struct PrefillConfigV10 {
+  static_assert(kHeadDim % 16 == 0, "head dim must be a multiple of 16");
+  static constexpr int kBlockM = 64;   // 4 warps x 16 rows
+  static constexpr int kBlockN = 16;   // streamed K/V tile width
+  static constexpr int kThreads = 128;
+  static constexpr int kStages = 2;
+};
+
+template <int kHeadDim>
+struct PrefillSharedStorageV10 {
+  using Element = cute::half_t;
+  static constexpr int kBlockM = PrefillConfigV10<kHeadDim>::kBlockM;
+  static constexpr int kBlockN = PrefillConfigV10<kHeadDim>::kBlockN;
+  static constexpr int kStages = PrefillConfigV10<kHeadDim>::kStages;
+
+  Element sQ[kBlockM * kHeadDim];
+  Element sK[kStages][kBlockN * kHeadDim];
+  Element sV[kStages][kBlockN * kHeadDim];
+};
+
+template <typename Params, uint32_t kHeadDim, flashinfer::MaskMode MASK_MODE>
+__global__ __launch_bounds__(PrefillConfigV10<kHeadDim>::kThreads)
+void SinglePrefillWithKVCacheKernelV10(const __grid_constant__ Params params) {
+  using Element = cute::half_t;
+
+  constexpr uint32_t kBlockM = PrefillConfigV10<kHeadDim>::kBlockM;
+  constexpr uint32_t kBlockN = PrefillConfigV10<kHeadDim>::kBlockN;
+  constexpr uint32_t kThreads = PrefillConfigV10<kHeadDim>::kThreads;
+  constexpr uint32_t kStages = PrefillConfigV10<kHeadDim>::kStages;
+  using IntHD_t = Int<(int)kHeadDim>;
+  using IntBM_t = Int<(int)kBlockM>;
+  using IntBN_t = Int<(int)kBlockN>;
+  constexpr auto IntHD = IntHD_t{};
+  constexpr auto IntBM = IntBM_t{};
+  constexpr auto IntBN = IntBN_t{};
+
+  const uint32_t q0 = blockIdx.x * kBlockM;
+  const uint32_t query_head = blockIdx.y;
+  const uint32_t num_qo_heads = params.num_qo_heads;
+  const uint32_t num_kv_heads = params.num_kv_heads;
+  const uint32_t group_size = num_qo_heads / num_kv_heads;
+  const uint32_t kv_head = query_head / group_size;
+  const uint32_t tid = threadIdx.x;
+
+  const uint32_t qo_len = params.qo_len;
+  const uint32_t kv_len = params.kv_len;
+  const int32_t window_left = params.window_left;
+  const float scale_log2 = params.sm_scale * kLog2EV10;
+  const int causal_offset = int(kv_len) - int(qo_len);
+
+  extern __shared__ char smem_raw[];
+  auto& smem = *reinterpret_cast<PrefillSharedStorageV10<kHeadDim>*>(smem_raw);
+
+  auto* q_ptr = reinterpret_cast<const Element*>(params.q);
+  auto* k_ptr = reinterpret_cast<const Element*>(params.k);
+  auto* v_ptr = reinterpret_cast<const Element*>(params.v);
+  auto* o_ptr = reinterpret_cast<Element*>(params.o);
+
+  // ---------------- smem tensors ----------------
+  Tensor sQ = make_tensor(
+      make_smem_ptr(smem.sQ),
+      make_layout(make_shape(IntBM, IntHD), make_stride(IntHD, Int<1>{})));
+
+  // ---------------- mma setup ----------------
+  // 4 warps stacked along M: each warp exclusively owns 16 of the 64 rows,
+  // which is what lets the softmax reductions stay inside one warp.
+  using MmaAtom = MMA_Atom<SM80_16x8x16_F32F16F16F32_TN>;
+  using TiledMma = decltype(make_tiled_mma(MmaAtom{}, Layout<Shape<_4, _1, _1>>{}));
+  TiledMma tiled_mma;
+  ThrMMA thr_mma = tiled_mma.get_slice(tid);
+
+  using S2RCopyAtomA = Copy_Atom<SM75_U32x4_LDSM_N, Element>;
+  using S2RCopyAtomB = Copy_Atom<SM75_U32x2_LDSM_N, Element>;
+  using S2RCopyAtomBt = Copy_Atom<SM75_U16x4_LDSM_T, Element>;
+  TiledCopy s2r_copy_a = make_tiled_copy_A(S2RCopyAtomA{}, tiled_mma);
+  ThrCopy s2r_thr_a = s2r_copy_a.get_slice(tid);
+  TiledCopy s2r_copy_b = make_tiled_copy_B(S2RCopyAtomB{}, tiled_mma);
+  ThrCopy s2r_thr_b = s2r_copy_b.get_slice(tid);
+  TiledCopy s2r_copy_bt = make_tiled_copy_B(S2RCopyAtomBt{}, tiled_mma);
+  ThrCopy s2r_thr_bt = s2r_copy_bt.get_slice(tid);
+
+  // ---------------- gmem->smem cp.async setup ----------------
+  // 16-byte cp.async.cg. 128 threads in a (8 rows x 16 cols-of-8-halfs)
+  // map: one invocation covers (8, 128) halfs, so a 16x128 K/V tile takes
+  // two invocations and a 64x128 Q tile takes eight.
+  using GmemCopyAtom = Copy_Atom<SM80_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>, Element>;
+  TiledCopy gmem_copy_kv = make_tiled_copy(
+      GmemCopyAtom{},
+      Layout<Shape<_8, _16>, Stride<_16, _1>>{},
+      Layout<Shape<_1, _8>>{});
+  ThrCopy thr_gmem_kv = gmem_copy_kv.get_slice(tid);
+
+  // ---------------- load Q (cp.async, part of the first commit group) ----
+  {
+    const bool q_full = (q0 + kBlockM) <= qo_len;
+    Tensor gQ_tile = make_tensor(
+        make_gmem_ptr(q_ptr + size_t(q0) * params.q_stride_n +
+                      size_t(query_head) * params.q_stride_h),
+        make_layout(make_shape(IntBM, IntHD),
+                    make_stride(int(params.q_stride_n), Int<1>{})));
+    if (q_full) {
+      Tensor tXgQ = thr_gmem_kv.partition_S(gQ_tile);
+      Tensor tXsQ = thr_gmem_kv.partition_D(sQ);
+      copy(gmem_copy_kv, tXgQ, tXsQ);
+    } else {
+      for (int lin = int(tid); lin < int(kBlockM * kHeadDim); lin += int(kThreads)) {
+        const int row = lin / int(kHeadDim);
+        const int d = lin - row * int(kHeadDim);
+        const int qpos = int(q0) + row;
+        sQ(row, d) = (qpos < int(qo_len)) ? gQ_tile(row, d) : Element(0.0f);
+      }
+    }
+  }
+
+  // ---------------- helper: issue cp.async for one K/V tile ----------------
+  auto issue_kv_tile = [&](int kv_tile_start, int stage) {
+    const size_t k_off = size_t(kv_tile_start) * params.k_stride_n +
+                         size_t(kv_head) * params.k_stride_h;
+    const size_t v_off = size_t(kv_tile_start) * params.v_stride_n +
+                         size_t(kv_head) * params.v_stride_h;
+    Tensor gK_tile = make_tensor(
+        make_gmem_ptr(k_ptr + k_off),
+        make_layout(make_shape(IntBN, IntHD),
+                    make_stride(int(params.k_stride_n), Int<1>{})));
+    Tensor gV_tile = make_tensor(
+        make_gmem_ptr(v_ptr + v_off),
+        make_layout(make_shape(IntBN, IntHD),
+                    make_stride(int(params.v_stride_n), Int<1>{})));
+    Tensor sK_stage = make_tensor(
+        make_smem_ptr(&smem.sK[stage][0]),
+        make_layout(make_shape(IntBN, IntHD), make_stride(IntHD, Int<1>{})));
+    Tensor sV_stage = make_tensor(
+        make_smem_ptr(&smem.sV[stage][0]),
+        make_layout(make_shape(IntBN, IntHD), make_stride(IntHD, Int<1>{})));
+
+    const int valid_n = ::max(0, ::min(int(kBlockN), int(kv_len) - kv_tile_start));
+    const bool full_tile = (valid_n == int(kBlockN));
+
+    if (full_tile) {
+      Tensor tXgK = thr_gmem_kv.partition_S(gK_tile);
+      Tensor tXsK = thr_gmem_kv.partition_D(sK_stage);
+      copy(gmem_copy_kv, tXgK, tXsK);
+      Tensor tXgV = thr_gmem_kv.partition_S(gV_tile);
+      Tensor tXsV = thr_gmem_kv.partition_D(sV_stage);
+      copy(gmem_copy_kv, tXgV, tXsV);
+    } else {
+      const int total = int(kBlockN * kHeadDim);
+      for (int lin = int(tid); lin < total; lin += int(kThreads)) {
+        const int n = lin / int(kHeadDim);
+        const int d = lin - n * int(kHeadDim);
+        sK_stage(n, d) = (n < valid_n) ? gK_tile(n, d) : Element(0.0f);
+        sV_stage(n, d) = (n < valid_n) ? gV_tile(n, d) : Element(0.0f);
+      }
+    }
+    cp_async_fence();
+  };
+
+  // ---------------- main loop setup ----------------
+  const int key_limit =
+      (MASK_MODE == flashinfer::MaskMode::kCausal)
+          ? ::min(int(kv_len), int(q0) + int(kBlockM) + causal_offset)
+          : int(kv_len);
+  const int n_kv_tiles = (key_limit + int(kBlockN) - 1) / int(kBlockN);
+
+  // Prologue: {Q, K0, V0} form commit group 0, {K1, V1} group 1.
+  if (n_kv_tiles > 0) issue_kv_tile(0, 0);
+  if (n_kv_tiles > 1) issue_kv_tile(int(kBlockN), 1);
+
+  // ---------------- register state ----------------
+  // O accumulator and per-row softmax state. Each thread owns the same two
+  // logical rows in every C-shaped fragment: rows (warp*16 + lane/4) and
+  // (warp*16 + lane/4 + 8). The four quad lanes replicate the row state.
+  Tensor tCrO = partition_fragment_C(tiled_mma, Shape<IntBM_t, IntHD_t>{});
+  clear(tCrO);
+  float row_max[2] = {kMaskValueV10, kMaskValueV10};
+  float row_sum[2] = {0.0f, 0.0f};
+
+  // Row/col coordinates of the score fragment, viewed as (row-pair, col).
+  Tensor cS = make_identity_tensor(Shape<IntBM_t, IntBN_t>{});
+  Tensor tCcS = thr_mma.partition_C(cS);
+  // ((2,2), MMA_M, MMA_N) -> ((2, MMA_M), (2, MMA_N)) rows x cols view.
+  auto rowcol = [](auto&& acc) {
+    auto l = logical_divide(acc.layout(), Shape<Shape<Underscore, Underscore>>{});
+    return make_tensor(acc.data(),
+                       make_layout(make_layout(get<0, 1>(l), get<1>(l)),
+                                   make_layout(get<0, 0>(l), get<2>(l))));
+  };
+  Tensor tCcS_rc = rowcol(tCcS);
+
+  Tensor tCrQ = thr_mma.partition_fragment_A(sQ);
+  Tensor tXsQ = s2r_thr_a.partition_S(sQ);
+  Tensor tXrQ = s2r_thr_a.retile_D(tCrQ);
+
+  bool q_loaded = false;
+  int read_stage = 0;
+
+  // ---------------- main loop ----------------
+  for (int t = 0; t < n_kv_tiles; ++t) {
+    const int kv_tile_start = t * int(kBlockN);
+    const int valid_n = ::max(0, ::min(int(kBlockN), int(kv_len) - kv_tile_start));
+
+    cp_async_wait<int(kStages) - 1>();
+    __syncthreads();
+
+    if (!q_loaded) {
+      // Q landed with commit group 0; pull it into registers once.
+      copy(s2r_copy_a, tXsQ, tXrQ);
+      q_loaded = true;
+    }
+
+    Tensor sK_cur = make_tensor(
+        make_smem_ptr(&smem.sK[read_stage][0]),
+        make_layout(make_shape(IntBN, IntHD), make_stride(IntHD, Int<1>{})));
+    // Logical (D, N) transposed view of the native (N, D) V stage.
+    Tensor sVt_cur = make_tensor(
+        make_smem_ptr(&smem.sV[read_stage][0]),
+        make_layout(make_shape(IntHD, IntBN), make_stride(Int<1>{}, IntHD)));
+
+    // ---- S = Q @ K^T ----
+    Tensor tCrK = thr_mma.partition_fragment_B(sK_cur);
+    Tensor tXsK = s2r_thr_b.partition_S(sK_cur);
+    Tensor tXrK = s2r_thr_b.retile_D(tCrK);
+    copy(s2r_copy_b, tXsK, tXrK);
+    Tensor tCrS = partition_fragment_C(tiled_mma, Shape<IntBM_t, IntBN_t>{});
+    clear(tCrS);
+    gemm(tiled_mma, tCrQ, tCrK, tCrS);
+
+    // Prefetch V fragment while the softmax runs.
+    Tensor tCrVt = thr_mma.partition_fragment_B(sVt_cur);
+    Tensor tXsVt = s2r_thr_bt.partition_S(sVt_cur);
+    Tensor tXrVt = s2r_thr_bt.retile_D(tCrVt);
+    copy(s2r_copy_bt, tXsVt, tXrVt);
+
+    // ---- scale + mask (registers only) ----
+    Tensor tCrS_rc = rowcol(tCrS);
+    const bool tail_tile = valid_n < int(kBlockN) || (q0 + kBlockM) > qo_len;
+    bool need_mask = tail_tile || (window_left >= 0);
+    if constexpr (MASK_MODE == flashinfer::MaskMode::kCausal) {
+      // Only tiles that reach past the diagonal of the first row need the
+      // per-element causal test.
+      need_mask = need_mask ||
+                  (kv_tile_start + int(kBlockN) > int(q0) + 1 + causal_offset);
+    }
+    if (need_mask) {
+      CUTE_UNROLL
+      for (int r = 0; r < size<0>(tCrS_rc); ++r) {
+        const int qpos = int(q0) + get<0>(tCcS_rc(r, 0));
+        CUTE_UNROLL
+        for (int c = 0; c < size<1>(tCrS_rc); ++c) {
+          const int kpos = kv_tile_start + get<1>(tCcS_rc(0, c));
+          bool valid = kpos < int(kv_len) && qpos < int(qo_len);
+          if constexpr (MASK_MODE == flashinfer::MaskMode::kCausal) {
+            valid = valid && (kpos <= qpos + causal_offset);
+          }
+          if (window_left >= 0) {
+            valid = valid &&
+                    (kpos + int(qo_len) + window_left >= int(kv_len) + qpos);
+          }
+          tCrS_rc(r, c) = valid ? tCrS_rc(r, c) * scale_log2 : kMaskValueV10;
+        }
+      }
+    } else {
+      CUTE_UNROLL
+      for (int i = 0; i < size(tCrS); ++i) tCrS(i) *= scale_log2;
+    }
+
+    // ---- online softmax, entirely in registers ----
+    float scale[2];
+    CUTE_UNROLL
+    for (int r = 0; r < 2; ++r) {
+      float m_new = row_max[r];
+      CUTE_UNROLL
+      for (int c = 0; c < size<1>(tCrS_rc); ++c) {
+        m_new = fmaxf(m_new, tCrS_rc(r, c));
+      }
+      m_new = fmaxf(m_new, __shfl_xor_sync(0xffffffffu, m_new, 1));
+      m_new = fmaxf(m_new, __shfl_xor_sync(0xffffffffu, m_new, 2));
+      scale[r] = exp2f(row_max[r] - m_new);
+      float local_sum = 0.0f;
+      CUTE_UNROLL
+      for (int c = 0; c < size<1>(tCrS_rc); ++c) {
+        const float p = exp2f(tCrS_rc(r, c) - m_new);
+        tCrS_rc(r, c) = p;
+        local_sum += p;
+      }
+      // Per-thread partial sum over this thread's columns; reduced across
+      // the quad only at the epilogue.
+      row_sum[r] = row_sum[r] * scale[r] + local_sum;
+      row_max[r] = m_new;
+    }
+
+    // ---- rescale O, convert P to the PV A-operand fragment ----
+    Tensor tCrO_rc = rowcol(tCrO);
+    CUTE_UNROLL
+    for (int r = 0; r < 2; ++r) {
+      CUTE_UNROLL
+      for (int c = 0; c < size<1>(tCrO_rc); ++c) {
+        tCrO_rc(r, c) *= scale[r];
+      }
+    }
+
+    // Convert the f32 score fragment to half in place-order, then view it
+    // with the A-operand layout: ((2,2), MMA_M, (2, MMA_N/2)) regrouped to
+    // ((2,2,2), MMA_M, MMA_N/2).
+    Tensor tCrP = make_fragment_like<Element>(tCrS);
+    CUTE_UNROLL
+    for (int i = 0; i < size(tCrS); ++i) tCrP(i) = Element(tCrS(i));
+    auto pl = logical_divide(tCrP.layout(), Shape<Underscore, Underscore, _2>{});
+    Tensor tCrP_A = make_tensor(
+        tCrP.data(),
+        make_layout(make_layout(get<0>(pl), get<2, 0>(pl)), get<1>(pl),
+                    get<2, 1>(pl)));
+
+    // ---- O += P @ V^T ----
+    gemm(tiled_mma, tCrP_A, tCrVt, tCrO);
+    __syncthreads();  // all smem reads of read_stage are complete
+
+    if (t + int(kStages) < n_kv_tiles) {
+      issue_kv_tile((t + int(kStages)) * int(kBlockN), read_stage);
+    }
+    read_stage = (read_stage + 1) % int(kStages);
+  }
+
+  // ---------------- finalize & writeback ----------------
+  // Complete the row sums across the quad (each thread held a partial over
+  // its own columns).
+  CUTE_UNROLL
+  for (int r = 0; r < 2; ++r) {
+    row_sum[r] += __shfl_xor_sync(0xffffffffu, row_sum[r], 1);
+    row_sum[r] += __shfl_xor_sync(0xffffffffu, row_sum[r], 2);
+  }
+
+  Tensor cO = make_identity_tensor(Shape<IntBM_t, IntHD_t>{});
+  Tensor tCcO = thr_mma.partition_C(cO);
+  Tensor tCcO_rc = rowcol(tCcO);
+  Tensor tCrO_rc = rowcol(tCrO);
+
+  Element* gO_ptr =
+      o_ptr + (size_t(q0) * num_qo_heads + query_head) * kHeadDim;
+  auto gO_layout =
+      make_layout(make_shape(IntBM, IntHD),
+                  make_stride(int(num_qo_heads * kHeadDim), Int<1>{}));
+  Tensor gO_tile = make_tensor(make_gmem_ptr(gO_ptr), gO_layout);
+  Tensor tCgO = thr_mma.partition_C(gO_tile);
+  Tensor tCgO_rc = rowcol(tCgO);
+
+  CUTE_UNROLL
+  for (int r = 0; r < 2; ++r) {
+    const int qpos = int(q0) + get<0>(tCcO_rc(r, 0));
+    const float denom = row_sum[r];
+    const float inv = (denom > 0.0f) ? 1.0f / denom : 0.0f;
+    if (qpos < int(qo_len)) {
+      CUTE_UNROLL
+      for (int c = 0; c < size<1>(tCrO_rc); ++c) {
+        tCgO_rc(r, c) = Element(tCrO_rc(r, c) * inv);
+      }
+    }
+  }
+
+  if (params.lse != nullptr) {
+    const int lane = int(tid) & 31;
+    if ((lane & 3) == 0) {
+      CUTE_UNROLL
+      for (int r = 0; r < 2; ++r) {
+        const int qpos = int(q0) + get<0>(tCcO_rc(r, 0));
+        if (qpos < int(qo_len)) {
+          const float d = row_sum[r];
+          const float m = row_max[r];
+          const float lse_val = (d > 0.0f) ? (m + log2f(d)) : -INFINITY;
+          params.lse[size_t(qpos) * num_qo_heads + query_head] = lse_val;
+        }
+      }
+    }
+  }
+}
+
+template <uint32_t HEAD_DIM_QK, uint32_t HEAD_DIM_VO,
+          flashinfer::PosEncodingMode POS_ENCODING_MODE,
+          bool USE_FP16_QK_REDUCTION, flashinfer::MaskMode MASK_MODE,
+          typename AttentionVariant, typename Params>
+cudaError_t SinglePrefillWithKVCacheDispatchedV10(Params params,
+                                                  typename Params::DTypeO* tmp,
+                                                  cudaStream_t stream) {
+  static_assert(HEAD_DIM_QK == HEAD_DIM_VO,
+                "cute_dispatch v10: HEAD_DIM_QK must equal HEAD_DIM_VO");
+  static_assert(HEAD_DIM_QK == 64 || HEAD_DIM_QK == 128 || HEAD_DIM_QK == 256,
+                "cute_dispatch v10: head_dim must be 64, 128 or 256");
+  static_assert(POS_ENCODING_MODE == flashinfer::PosEncodingMode::kNone,
+                "cute_dispatch v10: only PosEncodingMode::kNone is implemented");
+  static_assert(std::is_same<typename Params::DTypeQ, half>::value &&
+                    std::is_same<typename Params::DTypeKV, half>::value &&
+                    std::is_same<typename Params::DTypeO, half>::value,
+                "cute_dispatch v10: only FP16 (half) Q/K/V/O are supported");
+  static_assert(MASK_MODE == flashinfer::MaskMode::kCausal ||
+                    MASK_MODE == flashinfer::MaskMode::kNone,
+                "cute_dispatch v10: only kCausal/kNone mask modes are supported");
+  (void)USE_FP16_QK_REDUCTION;
+  (void)tmp;
+
+  if (MASK_MODE == flashinfer::MaskMode::kCausal && params.kv_len < params.qo_len) {
+    std::fprintf(stderr,
+                 "cute_dispatch v10: under MaskMode::kCausal, kv_len (%u) must "
+                 "be >= qo_len (%u)\n",
+                 params.kv_len, params.qo_len);
+    return cudaErrorInvalidValue;
+  }
+  if (params.num_qo_heads % params.num_kv_heads != 0) {
+    std::fprintf(stderr,
+                 "cute_dispatch v10: num_qo_heads (%u) must be divisible by "
+                 "num_kv_heads (%u)\n",
+                 params.num_qo_heads, params.num_kv_heads);
+    return cudaErrorInvalidValue;
+  }
+
+  constexpr int kHeadDim = int(HEAD_DIM_QK);
+  constexpr int kThreads = PrefillConfigV10<kHeadDim>::kThreads;
+  constexpr int kBlockM = PrefillConfigV10<kHeadDim>::kBlockM;
+  auto kernel = SinglePrefillWithKVCacheKernelV10<Params, HEAD_DIM_QK, MASK_MODE>;
+  const size_t smem_bytes = sizeof(PrefillSharedStorageV10<kHeadDim>);
+
+  static bool attribute_set = false;
+  if (!attribute_set) {
+    cudaError_t err = cudaFuncSetAttribute(
+        kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem_bytes));
+    if (err != cudaSuccess) return err;
+    attribute_set = true;
+  }
+
+  const dim3 grid((params.qo_len + kBlockM - 1) / kBlockM, params.num_qo_heads);
+  kernel<<<grid, kThreads, smem_bytes, stream>>>(params);
+  return cudaGetLastError();
+}
+
+}  // namespace cute_dispatch
+
+#endif  // CUTE_SINGLE_PREFILL_V10_CUH_

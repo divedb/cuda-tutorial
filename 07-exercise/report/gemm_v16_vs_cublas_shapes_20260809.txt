@@ -1,0 +1,320 @@
+===== M=512 N=512 K=512 reps=30 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[512 x 512] = A[512 x 512] * B[512 x 512], 30 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                          18.87        14.22     1.00x   reference
+v16 auto-dispatch (any shape)         18.36        14.62      1.03x    6.02e-06
+128x128x16 w64x64 t8x4 (128t)         57.89         4.64      0.33x    6.02e-06
+128x128x8  w64x64 t8x4 (128t)         71.03         3.78      0.27x    6.02e-06
+128x128x16 w64x32 t8x4 (256t)         52.18         5.14      0.36x    6.02e-06
+128x128x32 w64x32 t8x4 (256t)         52.89         5.07      0.36x    6.02e-06
+128x128x16 w64x32 t8x8 (256t)         53.38         5.03      0.35x    6.02e-06
+128x128x16 w64x32 t4x8 (256t)         52.16         5.15      0.36x    6.02e-06
+128x128x16 w32x32 t4x4 (512t)         58.03         4.63      0.33x    6.02e-06
+256x128x16 w64x64 t8x4 (256t)         96.32         2.79      0.20x    6.02e-06
+128x128x16 w64x32 t8x4 (256t) pipe      51.85         5.18      0.36x    6.02e-06
+128x128x8  w64x32 t8x4 (256t) pipe      46.04         5.83      0.41x    6.02e-06
+128x64x16  w64x32 t8x4 (128t) pipe      28.71         9.35      0.66x    6.02e-06
+64x128x16  w32x64 t4x4 (128t) pipe      29.56         9.08      0.64x    6.02e-06
+128x64x32  w64x32 t8x4 (128t) pipe      30.69         8.75      0.62x    6.02e-06
+128x64x8   w64x32 t8x4 (128t) pipe      29.59         9.07      0.64x    6.02e-06
+128x64x16  w32x32 t4x4 (256t) pipe      29.96         8.96      0.63x    6.02e-06
+128x128x16 w64x32 t4x8 (256t) pipe      47.10         5.70      0.40x    6.02e-06
+128x64x16  t8x4 (128t) pipe swz8      29.42         9.12      0.64x    6.02e-06
+128x128x16 t4x8 (256t) pipe swz8      50.21         5.35      0.38x    6.02e-06
+128x128x8  t8x4 (256t) pipe swz8      46.59         5.76      0.41x    6.02e-06
+128x128x8  w64x32 t4x8 (256t) pipe      48.05         5.59      0.39x    6.02e-06
+128x128x16 w32x64 t4x8 (256t) pipe      48.80         5.50      0.39x    6.02e-06
+64x64x16   w32x32 t4x4 (128t) pipe      18.33        14.64      1.03x    6.02e-06
+64x64x32   w32x32 t4x4 (128t) pipe      21.39        12.55      0.88x    6.02e-06
+128x128x16 t8x4 (256t) split-K 2      34.61         7.76      0.55x    4.47e-06
+128x128x16 t8x4 (256t) split-K 3      32.22         8.33      0.59x    3.40e-06
+128x128x16 t8x4 (256t) split-K 5      29.87         8.99      0.63x    2.80e-06
+128x64x16  w64x32 t8x4 (128t)         35.16         7.64      0.54x    6.02e-06
+128x64x16  w32x32 t4x4 (256t)         35.70         7.52      0.53x    6.02e-06
+64x128x16  w32x64 t4x4 (128t)         37.38         7.18      0.50x    6.02e-06
+64x64x16   w32x32 t4x4 (128t)         25.83        10.39      0.73x    6.02e-06
+generic (bounds-checked)              49.80         5.39      0.38x    6.02e-06
+
+Best custom kernel: 64x64x16   w32x32 t4x4 (128t) pipe at 103.0% of cuBLAS
+===== M=1024 N=1024 K=1024 reps=20 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[1024 x 1024] = A[1024 x 1024] * B[1024 x 1024], 20 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                          83.28        25.78     1.00x   reference
+v16 auto-dispatch (any shape)         89.03        24.12      0.94x    9.60e-06
+128x128x16 w64x64 t8x4 (128t)        113.96        18.84      0.73x    9.60e-06
+128x128x8  w64x64 t8x4 (128t)        139.97        15.34      0.60x    9.60e-06
+128x128x16 w64x32 t8x4 (256t)        102.60        20.93      0.81x    9.60e-06
+128x128x32 w64x32 t8x4 (256t)        105.32        20.39      0.79x    9.60e-06
+128x128x16 w64x32 t8x8 (256t)        105.60        20.34      0.79x    9.60e-06
+128x128x16 w64x32 t4x8 (256t)        103.68        20.71      0.80x    9.60e-06
+128x128x16 w32x32 t4x4 (512t)        114.65        18.73      0.73x    9.60e-06
+256x128x16 w64x64 t8x4 (256t)        189.75        11.32      0.44x    9.60e-06
+128x128x16 w64x32 t8x4 (256t) pipe     101.79        21.10      0.82x    9.60e-06
+128x128x8  w64x32 t8x4 (256t) pipe      89.29        24.05      0.93x    9.60e-06
+128x64x16  w64x32 t8x4 (128t) pipe      90.16        23.82      0.92x    9.60e-06
+64x128x16  w32x64 t4x4 (128t) pipe      94.72        22.67      0.88x    9.60e-06
+128x64x32  w64x32 t8x4 (128t) pipe     103.78        20.69      0.80x    9.60e-06
+128x64x8   w64x32 t8x4 (128t) pipe      92.77        23.15      0.90x    9.60e-06
+128x64x16  w32x32 t4x4 (256t) pipe     108.44        19.80      0.77x    9.60e-06
+128x128x16 w64x32 t4x8 (256t) pipe      93.79        22.90      0.89x    9.60e-06
+128x64x16  t8x4 (128t) pipe swz8      89.09        24.11      0.93x    9.60e-06
+128x128x16 t4x8 (256t) pipe swz8      99.84        21.51      0.83x    9.60e-06
+128x128x8  t8x4 (256t) pipe swz8      90.83        23.64      0.92x    9.60e-06
+128x128x8  w64x32 t4x8 (256t) pipe      95.03        22.60      0.88x    9.60e-06
+128x128x16 w32x64 t4x8 (256t) pipe      95.73        22.43      0.87x    9.60e-06
+64x64x16   w32x32 t4x4 (128t) pipe     109.88        19.54      0.76x    9.60e-06
+64x64x32   w32x32 t4x4 (128t) pipe     124.83        17.20      0.67x    9.60e-06
+128x128x16 t8x4 (256t) split-K 2     114.97        18.68      0.72x    8.11e-06
+128x128x16 t8x4 (256t) split-K 3     124.91        17.19      0.67x    6.79e-06
+128x128x16 t8x4 (256t) split-K 5     127.12        16.89      0.66x    3.70e-06
+128x64x16  w64x32 t8x4 (128t)        110.85        19.37      0.75x    9.60e-06
+128x64x16  w32x32 t4x4 (256t)        114.63        18.73      0.73x    9.60e-06
+64x128x16  w32x64 t4x4 (128t)        113.70        18.89      0.73x    9.60e-06
+64x64x16   w32x32 t4x4 (128t)        119.55        17.96      0.70x    9.60e-06
+generic (bounds-checked)             182.97        11.74      0.46x    9.60e-06
+
+Best custom kernel: v16 auto-dispatch (any shape) at 93.5% of cuBLAS
+===== M=2048 N=2048 K=2048 reps=10 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[2048 x 2048] = A[2048 x 2048] * B[2048 x 2048], 10 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                         531.46        32.33     1.00x   reference
+v16 auto-dispatch (any shape)        581.63        29.54      0.91x    1.85e-05
+128x128x16 w64x64 t8x4 (128t)        735.40        23.36      0.72x    1.85e-05
+128x128x8  w64x64 t8x4 (128t)        818.69        20.98      0.65x    1.85e-05
+128x128x16 w64x32 t8x4 (256t)        698.06        24.61      0.76x    1.85e-05
+128x128x32 w64x32 t8x4 (256t)        717.93        23.93      0.74x    1.85e-05
+128x128x16 w64x32 t8x8 (256t)        704.31        24.39      0.75x    1.85e-05
+128x128x16 w64x32 t4x8 (256t)        771.26        22.27      0.69x    1.85e-05
+128x128x16 w32x32 t4x4 (512t)        874.07        19.66      0.61x    1.85e-05
+256x128x16 w64x64 t8x4 (256t)        745.68        23.04      0.71x    1.85e-05
+128x128x16 w64x32 t8x4 (256t) pipe     680.45        25.25      0.78x    1.85e-05
+128x128x8  w64x32 t8x4 (256t) pipe     646.76        26.56      0.82x    1.85e-05
+128x64x16  w64x32 t8x4 (128t) pipe     581.86        29.53      0.91x    1.85e-05
+64x128x16  w32x64 t4x4 (128t) pipe     629.24        27.30      0.84x    1.85e-05
+128x64x32  w64x32 t8x4 (128t) pipe     696.83        24.65      0.76x    1.85e-05
+128x64x8   w64x32 t8x4 (128t) pipe     596.26        28.81      0.89x    1.85e-05
+128x64x16  w32x32 t4x4 (256t) pipe     723.83        23.73      0.73x    1.85e-05
+128x128x16 w64x32 t4x8 (256t) pipe     650.02        26.43      0.82x    1.85e-05
+128x64x16  t8x4 (128t) pipe swz8     579.97        29.62      0.92x    1.85e-05
+128x128x16 t4x8 (256t) pipe swz8     669.70        25.65      0.79x    1.85e-05
+128x128x8  t8x4 (256t) pipe swz8     657.41        26.13      0.81x    1.85e-05
+128x128x8  w64x32 t4x8 (256t) pipe     662.63        25.93      0.80x    1.85e-05
+128x128x16 w32x64 t4x8 (256t) pipe     694.17        24.75      0.77x    1.85e-05
+64x64x16   w32x32 t4x4 (128t) pipe     685.67        25.06      0.78x    1.85e-05
+64x64x32   w32x32 t4x4 (128t) pipe     771.79        22.26      0.69x    1.85e-05
+128x128x16 t8x4 (256t) split-K 2     669.18        25.67      0.79x    1.93e-05
+128x128x16 t8x4 (256t) split-K 3     671.33        25.59      0.79x    1.41e-05
+128x128x16 t8x4 (256t) split-K 5     706.84        24.31      0.75x    8.11e-06
+128x64x16  w64x32 t8x4 (128t)        629.35        27.30      0.84x    1.85e-05
+128x64x16  w32x32 t4x4 (256t)        755.78        22.73      0.70x    1.85e-05
+64x128x16  w32x64 t4x4 (128t)        665.17        25.83      0.80x    1.85e-05
+64x64x16   w32x32 t4x4 (128t)        713.93        24.06      0.74x    1.85e-05
+generic (bounds-checked)            1086.46        15.81      0.49x    1.85e-05
+
+Best custom kernel: 128x64x16  t8x4 (128t) pipe swz8 at 91.6% of cuBLAS
+===== M=4096 N=4096 K=4096 reps=5 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[4096 x 4096] = A[4096 x 4096] * B[4096 x 4096], 5 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                        4113.82        33.41     1.00x   reference
+v16 auto-dispatch (any shape)       4281.75        32.10      0.96x    0.00e+00
+128x128x16 w64x64 t8x4 (128t)       5083.14        27.04      0.81x    0.00e+00
+128x128x8  w64x64 t8x4 (128t)       5789.70        23.74      0.71x    0.00e+00
+128x128x16 w64x32 t8x4 (256t)       4526.27        30.36      0.91x    0.00e+00
+128x128x32 w64x32 t8x4 (256t)       4666.07        29.45      0.88x    0.00e+00
+128x128x16 w64x32 t8x8 (256t)       4548.83        30.21      0.90x    0.00e+00
+128x128x16 w64x32 t4x8 (256t)       5438.67        25.27      0.76x    0.00e+00
+128x128x16 w32x32 t4x4 (512t)       6389.08        21.51      0.64x    0.00e+00
+256x128x16 w64x64 t8x4 (256t)       5483.05        25.07      0.75x    0.00e+00
+128x128x16 w64x32 t8x4 (256t) pipe    4498.79        30.55      0.91x    0.00e+00
+128x128x8  w64x32 t8x4 (256t) pipe    4198.61        32.73      0.98x    0.00e+00
+128x64x16  w64x32 t8x4 (128t) pipe    4375.55        31.41      0.94x    0.00e+00
+64x128x16  w32x64 t4x4 (128t) pipe    4640.36        29.62      0.89x    0.00e+00
+128x64x32  w64x32 t8x4 (128t) pipe    5140.88        26.73      0.80x    0.00e+00
+128x64x8   w64x32 t8x4 (128t) pipe    4321.48        31.80      0.95x    0.00e+00
+128x64x16  w32x32 t4x4 (256t) pipe    5356.34        25.66      0.77x    0.00e+00
+128x128x16 w64x32 t4x8 (256t) pipe    4170.34        32.96      0.99x    0.00e+00
+128x64x16  t8x4 (128t) pipe swz8    4458.46        30.83      0.92x    0.00e+00
+128x128x16 t4x8 (256t) pipe swz8    4309.61        31.89      0.95x    0.00e+00
+128x128x8  t8x4 (256t) pipe swz8    4284.83        32.08      0.96x    0.00e+00
+128x128x8  w64x32 t4x8 (256t) pipe    4283.60        32.08      0.96x    0.00e+00
+128x128x16 w32x64 t4x8 (256t) pipe    4549.02        30.21      0.90x    0.00e+00
+64x64x16   w32x32 t4x4 (128t) pipe    5658.83        24.29      0.73x    0.00e+00
+64x64x32   w32x32 t4x4 (128t) pipe    6173.06        22.26      0.67x    0.00e+00
+128x128x16 t8x4 (256t) split-K 2    4721.00        29.11      0.87x    4.61e-05
+128x128x16 t8x4 (256t) split-K 3    4811.78        28.56      0.85x    4.49e-05
+128x128x16 t8x4 (256t) split-K 5    4948.99        27.77      0.83x    4.00e-05
+128x64x16  w64x32 t8x4 (128t)       4736.61        29.02      0.87x    0.00e+00
+128x64x16  w32x32 t4x4 (256t)       5579.78        24.63      0.74x    0.00e+00
+64x128x16  w32x64 t4x4 (128t)       4866.82        28.24      0.85x    0.00e+00
+64x64x16   w32x32 t4x4 (128t)       5670.87        24.24      0.73x    0.00e+00
+generic (bounds-checked)            8715.67        15.77      0.47x    0.00e+00
+
+Best custom kernel: 128x128x16 w64x32 t4x8 (256t) pipe at 98.6% of cuBLAS
+===== M=2048 N=1024 K=512 reps=20 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[2048 x 1024] = A[2048 x 512] * B[512 x 1024], 20 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                          80.07        26.82     1.00x   reference
+v16 auto-dispatch (any shape)         90.37        23.76      0.89x    0.00e+00
+128x128x16 w64x64 t8x4 (128t)         97.79        21.96      0.82x    0.00e+00
+128x128x8  w64x64 t8x4 (128t)        108.18        19.85      0.74x    0.00e+00
+128x128x16 w64x32 t8x4 (256t)         93.24        23.03      0.86x    0.00e+00
+128x128x32 w64x32 t8x4 (256t)         96.50        22.25      0.83x    0.00e+00
+128x128x16 w64x32 t8x8 (256t)         98.59        21.78      0.81x    0.00e+00
+128x128x16 w64x32 t4x8 (256t)        109.55        19.60      0.73x    0.00e+00
+128x128x16 w32x32 t4x4 (512t)        115.80        18.55      0.69x    0.00e+00
+256x128x16 w64x64 t8x4 (256t)         99.27        21.63      0.81x    0.00e+00
+128x128x16 w64x32 t8x4 (256t) pipe      91.79        23.39      0.87x    0.00e+00
+128x128x8  w64x32 t8x4 (256t) pipe      86.68        24.78      0.92x    0.00e+00
+128x64x16  w64x32 t8x4 (128t) pipe      90.15        23.82      0.89x    0.00e+00
+64x128x16  w32x64 t4x4 (128t) pipe      95.95        22.38      0.83x    0.00e+00
+128x64x32  w64x32 t8x4 (128t) pipe     103.69        20.71      0.77x    0.00e+00
+128x64x8   w64x32 t8x4 (128t) pipe      92.11        23.31      0.87x    0.00e+00
+128x64x16  w32x32 t4x4 (256t) pipe     108.13        19.86      0.74x    0.00e+00
+128x128x16 w64x32 t4x8 (256t) pipe      92.98        23.10      0.86x    0.00e+00
+128x64x16  t8x4 (128t) pipe swz8      90.42        23.75      0.89x    0.00e+00
+128x128x16 t4x8 (256t) pipe swz8      95.64        22.45      0.84x    0.00e+00
+128x128x8  t8x4 (256t) pipe swz8      88.22        24.34      0.91x    0.00e+00
+128x128x8  w64x32 t4x8 (256t) pipe      94.67        22.68      0.85x    0.00e+00
+128x128x16 w32x64 t4x8 (256t) pipe      95.64        22.45      0.84x    0.00e+00
+64x64x16   w32x32 t4x4 (128t) pipe      96.46        22.26      0.83x    0.00e+00
+64x64x32   w32x32 t4x4 (128t) pipe     109.21        19.66      0.73x    0.00e+00
+128x128x16 t8x4 (256t) split-K 2     134.79        15.93      0.59x    4.05e-06
+128x128x16 t8x4 (256t) split-K 3     141.62        15.16      0.57x    5.36e-06
+128x128x16 t8x4 (256t) split-K 5     177.10        12.13      0.45x    4.38e-06
+128x64x16  w64x32 t8x4 (128t)         96.00        22.37      0.83x    0.00e+00
+128x64x16  w32x32 t4x4 (256t)        114.01        18.84      0.70x    0.00e+00
+64x128x16  w32x64 t4x4 (128t)        101.17        21.23      0.79x    0.00e+00
+64x64x16   w32x32 t4x4 (128t)        102.19        21.02      0.78x    0.00e+00
+generic (bounds-checked)             156.04        13.76      0.51x    0.00e+00
+
+Best custom kernel: 128x128x8  w64x32 t8x4 (256t) pipe at 92.4% of cuBLAS
+===== M=4096 N=1024 K=256 reps=20 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[4096 x 1024] = A[4096 x 256] * B[256 x 1024], 20 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                          83.64        25.67     1.00x   reference
+v16 auto-dispatch (any shape)         79.24        27.10      1.06x    0.00e+00
+128x128x16 w64x64 t8x4 (128t)         98.00        21.91      0.85x    0.00e+00
+128x128x8  w64x64 t8x4 (128t)        109.93        19.54      0.76x    0.00e+00
+128x128x16 w64x32 t8x4 (256t)         93.34        23.01      0.90x    0.00e+00
+128x128x32 w64x32 t8x4 (256t)         96.67        22.22      0.87x    0.00e+00
+128x128x16 w64x32 t8x8 (256t)        102.95        20.86      0.81x    0.00e+00
+128x128x16 w64x32 t4x8 (256t)        120.73        17.79      0.69x    0.00e+00
+128x128x16 w32x32 t4x4 (512t)        119.35        17.99      0.70x    0.00e+00
+256x128x16 w64x64 t8x4 (256t)        103.63        20.72      0.81x    0.00e+00
+128x128x16 w64x32 t8x4 (256t) pipe      93.70        22.92      0.89x    0.00e+00
+128x128x8  w64x32 t8x4 (256t) pipe      89.24        24.06      0.94x    0.00e+00
+128x64x16  w64x32 t8x4 (128t) pipe      79.26        27.09      1.06x    0.00e+00
+64x128x16  w32x64 t4x4 (128t) pipe      84.43        25.44      0.99x    0.00e+00
+128x64x32  w64x32 t8x4 (128t) pipe      93.18        23.05      0.90x    0.00e+00
+128x64x8   w64x32 t8x4 (128t) pipe      80.83        26.57      1.03x    0.00e+00
+128x64x16  w32x32 t4x4 (256t) pipe      96.61        22.23      0.87x    0.00e+00
+128x128x16 w64x32 t4x8 (256t) pipe     101.22        21.22      0.83x    0.00e+00
+128x64x16  t8x4 (128t) pipe swz8      79.25        27.10      1.06x    0.00e+00
+128x128x16 t4x8 (256t) pipe swz8     104.86        20.48      0.80x    0.00e+00
+128x128x8  t8x4 (256t) pipe swz8      91.08        23.58      0.92x    0.00e+00
+128x128x8  w64x32 t4x8 (256t) pipe     103.99        20.65      0.80x    0.00e+00
+128x128x16 w32x64 t4x8 (256t) pipe      99.62        21.56      0.84x    0.00e+00
+64x64x16   w32x32 t4x4 (128t) pipe      90.62        23.70      0.92x    0.00e+00
+64x64x32   w32x32 t4x4 (128t) pipe     102.91        20.87      0.81x    0.00e+00
+128x128x16 t8x4 (256t) split-K 2     164.75        13.03      0.51x    2.56e-06
+128x128x16 t8x4 (256t) split-K 3     197.51        10.87      0.42x    3.04e-06
+128x128x16 t8x4 (256t) split-K 5     279.85         7.67      0.30x    2.93e-06
+128x64x16  w64x32 t8x4 (128t)         83.97        25.58      1.00x    0.00e+00
+128x64x16  w32x32 t4x4 (256t)        100.23        21.42      0.83x    0.00e+00
+64x128x16  w32x64 t4x4 (128t)         88.46        24.28      0.95x    0.00e+00
+64x64x16   w32x32 t4x4 (128t)         94.31        22.77      0.89x    0.00e+00
+generic (bounds-checked)             147.56        14.55      0.57x    0.00e+00
+
+Best custom kernel: v16 auto-dispatch (any shape) at 105.6% of cuBLAS
+===== M=3072 N=1536 K=768 reps=12 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[3072 x 1536] = A[3072 x 768] * B[768 x 1536], 12 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                         241.15        30.05     1.00x   reference
+v16 auto-dispatch (any shape)        251.80        28.78      0.96x    0.00e+00
+128x128x16 w64x64 t8x4 (128t)        278.70        26.01      0.87x    0.00e+00
+128x128x8  w64x64 t8x4 (128t)        312.32        23.21      0.77x    0.00e+00
+128x128x16 w64x32 t8x4 (256t)        269.47        26.90      0.89x    0.00e+00
+128x128x32 w64x32 t8x4 (256t)        279.04        25.97      0.86x    0.00e+00
+128x128x16 w64x32 t8x8 (256t)        280.15        25.87      0.86x    0.00e+00
+128x128x16 w64x32 t4x8 (256t)        312.22        23.21      0.77x    0.00e+00
+128x128x16 w32x32 t4x4 (512t)        341.16        21.24      0.71x    0.00e+00
+256x128x16 w64x64 t8x4 (256t)        290.28        24.97      0.83x    0.00e+00
+128x128x16 w64x32 t8x4 (256t) pipe     263.92        27.46      0.91x    0.00e+00
+128x128x8  w64x32 t8x4 (256t) pipe     247.95        29.23      0.97x    0.00e+00
+128x64x16  w64x32 t8x4 (128t) pipe     253.18        28.63      0.95x    0.00e+00
+64x128x16  w32x64 t4x4 (128t) pipe     272.55        26.59      0.88x    0.00e+00
+128x64x32  w64x32 t8x4 (128t) pipe     304.13        23.83      0.79x    0.00e+00
+128x64x8   w64x32 t8x4 (128t) pipe     252.65        28.69      0.95x    0.00e+00
+128x64x16  w32x32 t4x4 (256t) pipe     314.85        23.02      0.77x    0.00e+00
+128x128x16 w64x32 t4x8 (256t) pipe     261.61        27.70      0.92x    0.00e+00
+128x64x16  t8x4 (128t) pipe swz8     251.99        28.76      0.96x    0.00e+00
+128x128x16 t4x8 (256t) pipe swz8     270.48        26.80      0.89x    0.00e+00
+128x128x8  t8x4 (256t) pipe swz8     251.71        28.79      0.96x    0.00e+00
+128x128x8  w64x32 t4x8 (256t) pipe     265.13        27.34      0.91x    0.00e+00
+128x128x16 w32x64 t4x8 (256t) pipe     274.43        26.41      0.88x    0.00e+00
+64x64x16   w32x32 t4x4 (128t) pipe     300.86        24.09      0.80x    0.00e+00
+64x64x32   w32x32 t4x4 (128t) pipe     338.52        21.41      0.71x    0.00e+00
+128x128x16 t8x4 (256t) split-K 2     345.02        21.01      0.70x    9.24e-06
+128x128x16 t8x4 (256t) split-K 3     366.49        19.78      0.66x    7.81e-06
+128x128x16 t8x4 (256t) split-K 5     424.53        17.07      0.57x    8.52e-06
+128x64x16  w64x32 t8x4 (128t)        272.71        26.58      0.88x    0.00e+00
+128x64x16  w32x32 t4x4 (256t)        328.28        22.08      0.73x    0.00e+00
+64x128x16  w32x64 t4x4 (128t)        291.07        24.90      0.83x    0.00e+00
+64x64x16   w32x32 t4x4 (128t)        311.81        23.24      0.77x    0.00e+00
+generic (bounds-checked)             477.87        15.17      0.50x    0.00e+00
+
+Best custom kernel: 128x128x8  w64x32 t8x4 (256t) pipe at 97.3% of cuBLAS
+===== M=4000 N=4000 K=4000 reps=5 =====
+Device: NVIDIA GeForce RTX 4080 SUPER (sm_89, 80 SMs)
+Problem: C[4000 x 4000] = A[4000 x 4000] * B[4000 x 4000], 5 repetitions
+
+kernel                            time (us)      TFLOP/s  vs cuBLAS max rel err
+cuBLAS SGEMM                        4170.96        30.69     1.00x   reference
+v16 auto-dispatch (any shape)       4217.04        30.35      0.99x    0.00e+00
+128x128x16 w64x64 t8x4 (128t)             -            -  shape n/a           -
+128x128x8  w64x64 t8x4 (128t)             -            -  shape n/a           -
+128x128x16 w64x32 t8x4 (256t)             -            -  shape n/a           -
+128x128x32 w64x32 t8x4 (256t)             -            -  shape n/a           -
+128x128x16 w64x32 t8x8 (256t)             -            -  shape n/a           -
+128x128x16 w64x32 t4x8 (256t)             -            -  shape n/a           -
+128x128x16 w32x32 t4x4 (512t)             -            -  shape n/a           -
+256x128x16 w64x64 t8x4 (256t)             -            -  shape n/a           -
+128x128x16 w64x32 t8x4 (256t) pipe          -            -  shape n/a           -
+128x128x8  w64x32 t8x4 (256t) pipe          -            -  shape n/a           -
+128x64x16  w64x32 t8x4 (128t) pipe          -            -  shape n/a           -
+64x128x16  w32x64 t4x4 (128t) pipe          -            -  shape n/a           -
+128x64x32  w64x32 t8x4 (128t) pipe          -            -  shape n/a           -
+128x64x8   w64x32 t8x4 (128t) pipe          -            -  shape n/a           -
+128x64x16  w32x32 t4x4 (256t) pipe          -            -  shape n/a           -
+128x128x16 w64x32 t4x8 (256t) pipe          -            -  shape n/a           -
+128x64x16  t8x4 (128t) pipe swz8          -            -  shape n/a           -
+128x128x16 t4x8 (256t) pipe swz8          -            -  shape n/a           -
+128x128x8  t8x4 (256t) pipe swz8          -            -  shape n/a           -
+128x128x8  w64x32 t4x8 (256t) pipe          -            -  shape n/a           -
+128x128x16 w32x64 t4x8 (256t) pipe          -            -  shape n/a           -
+64x64x16   w32x32 t4x4 (128t) pipe          -            -  shape n/a           -
+64x64x32   w32x32 t4x4 (128t) pipe          -            -  shape n/a           -
+128x128x16 t8x4 (256t) split-K 2          -            -  shape n/a           -
+128x128x16 t8x4 (256t) split-K 3          -            -  shape n/a           -
+128x128x16 t8x4 (256t) split-K 5          -            -  shape n/a           -
+128x64x16  w64x32 t8x4 (128t)             -            -  shape n/a           -
+128x64x16  w32x32 t4x4 (256t)             -            -  shape n/a           -
+64x128x16  w32x64 t4x4 (128t)             -            -  shape n/a           -
+64x64x16   w32x32 t4x4 (128t)             -            -  shape n/a           -
+generic (bounds-checked)            8222.30        15.57      0.51x    0.00e+00
+
+Best custom kernel: v16 auto-dispatch (any shape) at 98.9% of cuBLAS
